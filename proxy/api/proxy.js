@@ -517,6 +517,89 @@ async function partnerCall(token, path, opts) {
   return { status: r.status, ok: r.ok, body: j, requestId: r.headers.get('x-request-id') };
 }
 
+// ---- company groups on the Partner API: one-group test (Test group 1 only) ----
+const TEST_GROUP_ID = 41849;
+const GROUP_PROBE_HASH = '__hivebrite_group_probe__';
+function summarize(body, key) {
+  const obj = (body && body[key]) || body || {};
+  const list = listOf(body, key + 's');
+  if (list) return { list_count: list.length, item_keys: list[0] ? Object.keys(list[0]) : [], sample: list.slice(0, 2).map(function (g) { return { id: g.id, name: g.name || g.title }; }) };
+  return { keys: Object.keys(obj).slice(0, 60) };
+}
+async function groupProbe(doWrite) {
+  // at most one run every 2 minutes
+  try {
+    const r = await fetch(process.env.SUPABASE_URL + '/rest/v1/fsd_profile?user_hash=eq.' + GROUP_PROBE_HASH + '&select=updated_at', { headers: sbHeaders() });
+    const rows = r.ok ? await r.json() : [];
+    if (rows[0] && Date.now() - new Date(rows[0].updated_at).getTime() < 120000) return { error: 'ran under 2 minutes ago, try again shortly' };
+  } catch (e) {}
+  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, write_requested: !!doWrite, read: [], list: [], jobs: [] };
+  const tok = await partnerToken();
+  if (!tok.token) { out.error = 'token: ' + tok.error; return saveProbe(out); }
+  const T = tok.token;
+
+  // 1) read the test group (Hivebrite calls groups "topics")
+  let readPath = null, group = null;
+  for (const p of ['/admin/v3.1/topics/', '/admin/v3/topics/', '/admin/v1/topics/', '/admin/v3.1/groups/']) {
+    const r = await partnerCall(T, p + TEST_GROUP_ID);
+    out.read.push({ path: p + TEST_GROUP_ID, status: r.status });
+    if (r.ok && !readPath) { readPath = p + TEST_GROUP_ID; group = r.body.topic || r.body.group || r.body; out.group_keys = Object.keys(group); out.group_name = group.name || group.title; break; }
+  }
+  // 2) list groups (needed to sync all company pages)
+  for (const p of ['/admin/v3.1/topics?per_page=2', '/admin/v3/topics?per_page=2', '/admin/v1/topics?per_page=2']) {
+    const r = await partnerCall(T, p);
+    out.list.push(Object.assign({ path: p, status: r.status }, r.ok ? summarize(r.body, 'topic') : {}));
+    if (r.ok) break;
+  }
+  // 3) job postings (Opportunities), read-only
+  for (const p of ['/admin/v3.1/jobs?per_page=1', '/admin/v3/jobs?per_page=1', '/admin/v1/jobs?per_page=1', '/admin/v3.1/topics/' + TEST_GROUP_ID + '/jobs']) {
+    const r = await partnerCall(T, p);
+    out.jobs.push(Object.assign({ path: p, status: r.status }, r.ok ? summarize(r.body, 'job') : {}));
+  }
+
+  // 4) optional write test on the test group's description, then restore it
+  if (doWrite && readPath && group) {
+    const field = Object.keys(group).find(function (k) { return /^description$/i.test(k); }) || Object.keys(group).find(function (k) { return /descri/i.test(k); });
+    out.write = { field: field || null };
+    if (field) {
+      const original = group[field] == null ? '' : group[field];
+      const marker = 'Compass API test ' + out.at;
+      const next = String(original) + '<p>' + marker + '</p>';
+      const shapes = [
+        { method: 'PUT', body: { topic: { [field]: next } } }, { method: 'PUT', body: { [field]: next } },
+        { method: 'PATCH', body: { topic: { [field]: next } } }, { method: 'PATCH', body: { [field]: next } }
+      ];
+      out.write.tries = [];
+      for (const s of shapes) {
+        const w = await partnerCall(T, readPath, { method: s.method, body: s.body });
+        const back = await partnerCall(T, readPath);
+        const g2 = back.ok ? (back.body.topic || back.body.group || back.body) : {};
+        const landed = String(g2[field] || '').indexOf(marker) > -1;
+        out.write.tries.push({ method: s.method, wrapped: !!s.body.topic, status: w.status, landed: landed, error: w.ok ? undefined : w.body });
+        if (landed) {
+          out.write.works = { method: s.method, wrapped: !!s.body.topic };
+          const restoreBody = s.body.topic ? { topic: { [field]: original } } : { [field]: original };
+          const rs = await partnerCall(T, readPath, { method: s.method, body: restoreBody });
+          const chk = await partnerCall(T, readPath);
+          const g3 = chk.ok ? (chk.body.topic || chk.body.group || chk.body) : {};
+          out.write.restored = rs.ok && String(g3[field] || '').indexOf(marker) === -1;
+          break;
+        }
+      }
+    }
+  }
+  return saveProbe(out);
+}
+async function saveProbe(out) {
+  try {
+    await fetch(process.env.SUPABASE_URL + '/rest/v1/fsd_profile?on_conflict=user_hash', {
+      method: 'POST', headers: sbHeaders({ 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify({ user_hash: GROUP_PROBE_HASH, push_log: [out], updated_at: new Date().toISOString() })
+    });
+  } catch (e) {}
+  return out;
+}
+
 // staging field -> Hivebrite custom attribute (names from customizable_attributes)
 // text: appended to what is already there; select: must match an existing option
 const PARTNER_ATTR_MAP = {
@@ -1180,6 +1263,16 @@ export default async function handler(req, res) {
       const pick = {};
       Object.keys(u).forEach(function (k) { if (/skill|industr|language|interest|expertise|tag/i.test(k)) pick[k] = u[k]; });
       return res.status(200).json({ top_level_keys: Object.keys(u), related_fields: pick });
+    }
+
+    // ---- group_probe: can the Partner API read and write company groups? ----
+    // Hard-locked to "Test group 1" (41849), so it can never touch a real company
+    // page. Read-only by default; { write: true } also adds a marker line to the
+    // test group's description, reads it back, then puts the original back.
+    // Results are saved to Supabase (fsd_profile, user_hash __hivebrite_group_probe__).
+    if (type === 'group_probe' && process.env.ADMIN_API_CLIENT_ID) {
+      try { return res.status(200).json(await groupProbe(req.body.write === true)); }
+      catch (e) { return res.status(200).json({ error: e.message }); }
     }
 
     if (type === 'push_profile' && process.env.ADMIN_API_CLIENT_ID) {
