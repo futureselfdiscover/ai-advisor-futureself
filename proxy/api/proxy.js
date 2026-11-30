@@ -591,6 +591,72 @@ async function groupProbe(doWrite) {
   }
   return saveProbe(out);
 }
+// second round of tests, still Test group 1 only:
+//   html:   write sample HTML into the description, report what Hivebrite keeps, restore
+//   create: create a hidden, unpublished group, then delete it right away
+const PROBE_HTML = '<div class="cmp-probe" style="background:#2B3E50;color:#ffffff;padding:16px;border-radius:12px">' +
+  '<h2 style="margin:0">Heading</h2><h3>Subheading</h3><p><strong>Bold</strong> <em>italic</em> <a href="https://futureselfdiscover.com" target="_blank">link</a></p>' +
+  '<ul><li>item</li></ul><table><tr><td>cell</td></tr></table>' +
+  '<img src="https://ai-advisor-futureself.vercel.app/favicon.ico" alt="probe" width="16">' +
+  '<iframe src="https://ai-advisor-futureself.vercel.app/" width="10" height="10"></iframe>' +
+  '<button type="button">button</button><span data-probe="1">data attribute</span>' +
+  '<style>.cmp-probe{outline:1px solid red}</style><script>window.__cmpProbe=1</script></div>';
+function htmlReport(stored) {
+  const h = String(stored || '');
+  const has = function (re) { return re.test(h); };
+  return {
+    tags: ['div', 'h2', 'h3', 'p', 'strong', 'em', 'a', 'ul', 'li', 'table', 'img', 'iframe', 'button', 'span', 'style', 'script']
+      .filter(function (t) { return has(new RegExp('<' + t + '[\\s>]', 'i')); }),
+    attrs: { style: has(/\sstyle=/i), class: has(/\sclass=/i), target: has(/\starget=/i), data: has(/\sdata-probe=/i), src: has(/\ssrc=/i) },
+    kept_background_color: has(/background/i),
+    stored_html: h.slice(0, 1500)
+  };
+}
+async function groupProbeExtra(opts) {
+  try {
+    const r = await fetch(process.env.SUPABASE_URL + '/rest/v1/fsd_profile?user_hash=eq.' + GROUP_PROBE_HASH + '&select=updated_at', { headers: sbHeaders() });
+    const rows = r.ok ? await r.json() : [];
+    if (rows[0] && Date.now() - new Date(rows[0].updated_at).getTime() < 120000) return { error: 'ran under 2 minutes ago, try again shortly' };
+  } catch (e) {}
+  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create } };
+  const tok = await partnerToken();
+  if (!tok.token) { out.error = 'token: ' + tok.error; return saveProbe(out); }
+  const T = tok.token, path = '/admin/v3.1/topics/' + TEST_GROUP_ID;
+  const cur = await partnerCall(T, path);
+  if (!cur.ok) { out.error = 'read ' + cur.status; return saveProbe(out); }
+  const g = cur.body.group || cur.body;
+  out.config = g.config;   // what this field controls (home layout, tabs?)
+
+  if (opts.html) {
+    const original = g.description == null ? '' : g.description;
+    const w = await partnerCall(T, path, { method: 'PUT', body: { group: { description: PROBE_HTML } } });
+    const back = await partnerCall(T, path);
+    const stored = back.ok ? (back.body.group || back.body).description : '';
+    out.html = Object.assign({ status: w.status }, htmlReport(stored));
+    const rs = await partnerCall(T, path, { method: 'PUT', body: { group: { description: original } } });
+    const chk = await partnerCall(T, path);
+    out.html.restored = rs.ok && chk.ok && String((chk.body.group || chk.body).description || '') === String(original);
+  }
+
+  if (opts.create) {
+    const body = { group: { name: 'Compass API test (delete me)', description: '<p>Temporary test group, created and deleted by the Compass API test.</p>', public: false, secret: true, published: false } };
+    out.create = { tries: [] };
+    for (const p of ['/admin/v3.1/topics', '/admin/v3.1/groups']) {
+      const c = await partnerCall(T, p, { method: 'POST', body: body });
+      const made = c.ok ? (c.body.group || c.body.topic || c.body) : null;
+      out.create.tries.push({ path: p, status: c.status, id: made && made.id, error: c.ok ? undefined : c.body });
+      if (made && made.id) {
+        out.create.works = { path: p, id: made.id, keys: Object.keys(made) };
+        const d = await partnerCall(T, '/admin/v3.1/topics/' + made.id, { method: 'DELETE' });
+        const gone = await partnerCall(T, '/admin/v3.1/topics/' + made.id);
+        out.create.deleted = { status: d.status, confirmed_gone: gone.status === 404 };
+        if (!out.create.deleted.confirmed_gone) out.create.leftover = 'Hidden test group ' + made.id + ' still exists. Delete it in the back office.';
+        break;
+      }
+    }
+  }
+  return saveProbe(out);
+}
 async function saveProbe(out) {
   try {
     await fetch(process.env.SUPABASE_URL + '/rest/v1/fsd_profile?on_conflict=user_hash', {
@@ -1272,7 +1338,10 @@ export default async function handler(req, res) {
     // test group's description, reads it back, then puts the original back.
     // Results are saved to Supabase (fsd_profile, user_hash __hivebrite_group_probe__).
     if (type === 'group_probe' && process.env.ADMIN_API_CLIENT_ID) {
-      try { return res.status(200).json(await groupProbe(req.body.write === true)); }
+      try {
+        if (req.body.html === true || req.body.create === true) return res.status(200).json(await groupProbeExtra({ html: req.body.html === true, create: req.body.create === true }));
+        return res.status(200).json(await groupProbe(req.body.write === true));
+      }
       catch (e) { return res.status(200).json({ error: e.message }); }
     }
 
