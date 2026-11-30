@@ -543,16 +543,17 @@ async function groupProbe(doWrite) {
   for (const p of ['/admin/v3.1/topics/', '/admin/v3/topics/', '/admin/v1/topics/', '/admin/v3.1/groups/']) {
     const r = await partnerCall(T, p + TEST_GROUP_ID);
     out.read.push({ path: p + TEST_GROUP_ID, status: r.status });
-    if (r.ok && !readPath) { readPath = p + TEST_GROUP_ID; group = r.body.topic || r.body.group || r.body; out.group_keys = Object.keys(group); out.group_name = group.name || group.title; break; }
+    if (r.ok && !readPath) { readPath = p + TEST_GROUP_ID; group = r.body.group || r.body.topic || r.body; out.group_keys = Object.keys(group); out.group_name = group.name || group.title; break; }
   }
   // 2) list groups (needed to sync all company pages)
   for (const p of ['/admin/v3.1/topics?per_page=2', '/admin/v3/topics?per_page=2', '/admin/v1/topics?per_page=2']) {
     const r = await partnerCall(T, p);
-    out.list.push(Object.assign({ path: p, status: r.status }, r.ok ? summarize(r.body, 'topic') : {}));
+    out.list.push(Object.assign({ path: p, status: r.status }, r.ok ? summarize(r.body, 'group') : {}));
     if (r.ok) break;
   }
   // 3) job postings (Opportunities), read-only
-  for (const p of ['/admin/v3.1/jobs?per_page=1', '/admin/v3/jobs?per_page=1', '/admin/v1/jobs?per_page=1', '/admin/v3.1/topics/' + TEST_GROUP_ID + '/jobs']) {
+  for (const p of ['/admin/v3.1/jobs?per_page=1', '/admin/v2/jobs?per_page=1', '/admin/v3.1/job_offers?per_page=1', '/admin/v3.1/opportunities?per_page=1',
+                   '/admin/v3.1/groups/' + TEST_GROUP_ID + '/jobs', '/admin/v3.1/topics/' + TEST_GROUP_ID + '/jobs', '/v1/jobs?per_page=1', '/api/v1/jobs?per_page=1']) {
     const r = await partnerCall(T, p);
     out.jobs.push(Object.assign({ path: p, status: r.status }, r.ok ? summarize(r.body, 'job') : {}));
   }
@@ -565,23 +566,23 @@ async function groupProbe(doWrite) {
       const original = group[field] == null ? '' : group[field];
       const marker = 'Compass API test ' + out.at;
       const next = String(original) + '<p>' + marker + '</p>';
+      // Hivebrite's error on the first run was "group is missing": it wants { group: {...} }
       const shapes = [
-        { method: 'PUT', body: { topic: { [field]: next } } }, { method: 'PUT', body: { [field]: next } },
-        { method: 'PATCH', body: { topic: { [field]: next } } }, { method: 'PATCH', body: { [field]: next } }
-      ];
+        { method: 'PUT', wrap: 'group' }, { method: 'POST', wrap: 'group' }, { method: 'PUT', wrap: 'topic' }
+      ].map(function (s) { return { method: s.method, wrap: s.wrap, body: { [s.wrap]: { [field]: next } } }; });
       out.write.tries = [];
       for (const s of shapes) {
         const w = await partnerCall(T, readPath, { method: s.method, body: s.body });
         const back = await partnerCall(T, readPath);
-        const g2 = back.ok ? (back.body.topic || back.body.group || back.body) : {};
+        const g2 = back.ok ? (back.body.group || back.body.topic || back.body) : {};
         const landed = String(g2[field] || '').indexOf(marker) > -1;
-        out.write.tries.push({ method: s.method, wrapped: !!s.body.topic, status: w.status, landed: landed, error: w.ok ? undefined : w.body });
+        out.write.tries.push({ method: s.method, wrap: s.wrap, status: w.status, landed: landed, error: w.ok ? undefined : w.body });
         if (landed) {
-          out.write.works = { method: s.method, wrapped: !!s.body.topic };
-          const restoreBody = s.body.topic ? { topic: { [field]: original } } : { [field]: original };
+          out.write.works = { method: s.method, wrap: s.wrap };
+          const restoreBody = { [s.wrap]: { [field]: original } };
           const rs = await partnerCall(T, readPath, { method: s.method, body: restoreBody });
           const chk = await partnerCall(T, readPath);
-          const g3 = chk.ok ? (chk.body.topic || chk.body.group || chk.body) : {};
+          const g3 = chk.ok ? (chk.body.group || chk.body.topic || chk.body) : {};
           out.write.restored = rs.ok && String(g3[field] || '').indexOf(marker) === -1;
           break;
         }
