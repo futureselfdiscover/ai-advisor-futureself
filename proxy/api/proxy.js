@@ -617,7 +617,7 @@ async function groupProbeExtra(opts) {
     const rows = r.ok ? await r.json() : [];
     if (rows[0] && Date.now() - new Date(rows[0].updated_at).getTime() < 120000) return { error: 'ran under 2 minutes ago, try again shortly' };
   } catch (e) {}
-  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear, config: !!opts.config, media: !!opts.media } };
+  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear, config: !!opts.config, media: !!opts.media, showcase2: !!opts.showcase2 } };
   const tok = await partnerToken();
   if (!tok.token) { out.error = 'token: ' + tok.error; return saveProbe(out); }
   const T = tok.token, path = '/admin/v3.1/topics/' + TEST_GROUP_ID;
@@ -729,6 +729,31 @@ async function groupProbeExtra(opts) {
     out.media.experts_shape = g.experts;   // contacts are linked members; shape shown for later
   }
 
+  // showcase2: richer page on Test group 1 using media from AB's existing page (read only).
+  // Tries the fullest version first, then falls back if Hivebrite refuses a piece.
+  if (opts.showcase2) {
+    const src = await partnerCall(T, '/admin/v3.1/topics/' + SOURCE_GROUP_FOR_SHOWCASE);
+    const assets = src.ok ? pageAssets((src.body.group || src.body).description) : { imgs: [], vids: [], links: [] };
+    out.showcase2 = { source_read: src.status, found: { images: assets.imgs.length, videos: assets.vids.length, links: assets.links.length }, tries: [] };
+    const versions = [
+      { label: 'videos playable + expandable FAQ', iframes: true, details: true },
+      { label: 'video thumbnails + expandable FAQ', iframes: false, details: true },
+      { label: 'video thumbnails + plain FAQ', iframes: false, details: false }
+    ];
+    for (const v of versions) {
+      const html = companyPageHtmlV2(SHOWCASE_COMPANY_V2, assets, v);
+      const w = await partnerCall(T, path, { method: 'PUT', body: { group: { description: html } } });
+      const back = await partnerCall(T, path);
+      const stored = back.ok ? String((back.body.group || back.body).description || '') : '';
+      const landed = w.ok && stored.indexOf('Common questions') > -1;
+      out.showcase2.tries.push({ version: v.label, status: w.status, landed: landed, kept: { iframe: /<iframe/i.test(stored), img: /<img/i.test(stored), details: /<details/i.test(stored) }, error: w.ok ? undefined : w.body });
+      if (landed) { out.showcase2.live = v.label; break; }
+    }
+    // live feed tab on, like the real company pages
+    const cf = await partnerCall(T, path, { method: 'PUT', body: { group: { config: { live_feed_tab_enabled: true, home_tab_enabled: true } } } });
+    out.showcase2.live_feed_tab = cf.status;
+  }
+
   if (opts.create) {
     const body = { group: { name: 'Compass API test (delete me)', description: '<p>Temporary test group, created and deleted by the Compass API test.</p>', public: false, secret: true, published: false } };
     out.create = { tries: [] };
@@ -811,6 +836,122 @@ const SHOWCASE_COMPANY = {
   asks: ['What roles at AB fit my major?', 'How should I prepare for an AB interview?', 'What should I know before talking to an AB recruiter?'],
   footer: 'Profile built by FutureSelf from public careers information. Always confirm details on the company\'s careers site before applying.'
 };
+
+// ---- company page template v2: media, quick links, videos, FAQ, richer cards ----
+// Media comes from the company's EXISTING FutureSelf group page (read-only), so the
+// pipeline reuses images and videos FutureSelf already put on its own site.
+const SOURCE_GROUP_FOR_SHOWCASE = 2525;   // AllianceBernstein L.P., read only
+function pageAssets(html) {
+  const h = String(html || ''), strip = function (t) { return String(t).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim(); };
+  const imgs = [], vids = [], links = [];
+  let m;
+  const ri = /<img[^>]+src="([^"]+)"/gi; while ((m = ri.exec(h))) if (imgs.indexOf(m[1]) === -1) imgs.push(m[1]);
+  const rv = /<iframe[^>]+src="([^"]+)"/gi; while ((m = rv.exec(h))) {
+    const id = (m[1].match(/(?:embed\/|v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/) || [])[1];
+    if (id && !vids.some(function (v) { return v.id === id; })) vids.push({ id: id, src: m[1] });
+  }
+  const ra = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi; while ((m = ra.exec(h))) {
+    const text = strip(m[2]); if (text && /^https?:/.test(m[1]) && !links.some(function (l) { return l.url === m[1]; })) links.push({ url: m[1], text: text.slice(0, 40) });
+  }
+  return { imgs: imgs, vids: vids, links: links };
+}
+function companyPageHtmlV2(c, a, opt) {
+  const o = opt || {}, A = a || { imgs: [], vids: [], links: [] };
+  const F = "font-family:Raleway,'Segoe UI',Arial,sans-serif;";
+  const H = 'margin:34px 0 12px;font-size:22px;font-weight:700;color:#2B3E50;' + F;
+  const card = 'background:#F3F6FA;border:1px solid #DCE3EC;border-radius:14px;padding:18px;vertical-align:top;' + F;
+  const pill = function (t, bg, fg) { return '<span style="display:inline-block;background:' + bg + ';color:' + fg + ';padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;margin:6px 6px 0 0">' + esc(t) + '</span>'; };
+  const btn = function (t, url, dark) {
+    return '<a href="' + esc(url) + '" target="_blank" style="display:inline-block;margin:6px 8px 0 0;padding:10px 16px;border-radius:10px;font-weight:700;font-size:14px;text-decoration:none;' +
+      (dark ? 'background:#2B3E50;color:#ffffff;' : 'background:#ffffff;color:#2B3E50;border:1px solid #DCE3EC;') + '">' + esc(t) + '</a>';
+  };
+  const img = function (src, h) { return '<img src="' + esc(src) + '" alt="" style="width:100%;height:' + h + 'px;object-fit:cover;border-radius:14px;display:block">'; };
+  const video = function (v) {
+    if (o.iframes) return '<iframe src="https://www.youtube.com/embed/' + esc(v.id) + '" width="100%" height="200" style="border:0;border-radius:14px;display:block" allowfullscreen></iframe>';
+    return '<a href="https://www.youtube.com/watch?v=' + esc(v.id) + '" target="_blank" style="display:block;text-decoration:none">' +
+      '<img src="https://img.youtube.com/vi/' + esc(v.id) + '/hqdefault.jpg" alt="Play video" style="width:100%;height:200px;object-fit:cover;border-radius:14px;display:block">' +
+      '<span style="display:inline-block;margin-top:8px;color:#2A67D8;font-weight:700;font-size:13px;' + F + '">&#9654; Play video</span></a>';
+  };
+  const two = function (l, r) { return '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate"><tr><td style="width:49%;vertical-align:top">' + l + '</td><td style="width:2%"></td><td style="width:49%;vertical-align:top">' + r + '</td></tr></table>'; };
+
+  // hero: text left, photo right
+  const heroText = '<p style="margin:0;font-size:11px;font-weight:700;color:#B9C7D8">FUTURESELF COMPANY PROFILE</p>' +
+    '<h2 style="margin:8px 0 10px;font-size:32px;font-weight:700;color:#ffffff;' + F + '">' + esc(c.name) + '</h2>' +
+    '<p style="margin:0 0 14px;font-size:15px;color:#E3EAF3">' + esc(c.tagline) + '</p>' +
+    (c.tags || []).map(function (t) { return pill(t, 'rgba(255,255,255,0.14)', '#ffffff'); }).join('') +
+    '<p style="margin:14px 0 0">' + btn('Explore open roles', c.careers_url, false) + '</p>';
+  const hero = '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate"><tr>' +
+    '<td style="background:#2B3E50;border-radius:18px;padding:30px;vertical-align:middle;' + F + (A.imgs[0] ? 'width:58%' : '') + '">' + heroText + '</td>' +
+    (A.imgs[0] ? '<td style="width:2%"></td><td style="width:40%;vertical-align:middle">' + img(A.imgs[0], 250) + '</td>' : '') + '</tr></table>';
+
+  // quick links from the existing page + careers site
+  const ql = [{ text: 'Careers site', url: c.careers_url }].concat(A.links.filter(function (l) { return !/youtube|futureselfdiscover\.com\/(users|backoffice)/i.test(l.url); }).slice(0, 4));
+  const quick = '<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border-collapse:separate"><tr><td style="background:#ffffff;border:1px solid #DCE3EC;border-radius:14px;padding:10px 16px;' + F + '">' +
+    '<span style="font-size:12px;font-weight:700;color:#5B6B7E;margin-right:6px">QUICK LINKS</span>' +
+    ql.map(function (l) { return '<a href="' + esc(l.url) + '" target="_blank" style="display:inline-block;margin:6px 6px 0 0;padding:7px 12px;border-radius:999px;background:#EAF1FC;color:#2A67D8;font-weight:700;font-size:13px;text-decoration:none">' + esc(l.text) + ' &#8599;</a>'; }).join('') +
+    '</td></tr></table>';
+
+  const stats = '<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border-collapse:separate"><tr>' + (c.stats || []).map(function (s) {
+    return '<td style="' + card + 'width:24%;padding:14px"><p style="margin:0;font-size:11px;color:#5B6B7E;font-weight:700">' + esc(String(s.label).toUpperCase()) +
+      '</p><p style="margin:4px 0 0;font-size:16px;font-weight:700;color:#2B3E50">' + esc(s.value) + '</p></td>';
+  }).join('<td style="width:1%"></td>') + '</tr></table>';
+
+  const vids = A.vids.slice(0, 2);
+  const videos = vids.length ? '<h3 style="' + H + '">Inside ' + esc(c.short || c.name) + '</h3>' +
+    (vids.length === 2 ? two(video(vids[0]), video(vids[1])) : video(vids[0])) : '';
+
+  const fits = '<h3 style="' + H + '">Where you could fit</h3><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate"><tr>' +
+    (c.paths || []).map(function (f) {
+      return '<td style="' + card + 'width:32%"><p style="margin:0 0 6px;font-size:16px;font-weight:700;color:#2B3E50">' + esc(f.title) + '</p>' +
+        '<p style="margin:0;font-size:14px;color:#4A586A">' + esc(f.text) + '</p>' + (f.majors || []).map(function (m) { return pill(m, '#EAF1FC', '#2A67D8'); }).join('') + '</td>';
+    }).join('<td style="width:2%"></td>') + '</tr></table>';
+
+  const life = (A.imgs[1] || A.imgs[2]) ? '<h3 style="' + H + '">Life at ' + esc(c.short || c.name) + '</h3>' + two(
+      img(A.imgs[1] || A.imgs[2], 220),
+      '<div style="' + F + 'padding:4px 4px 0 8px"><p style="margin:0 0 10px;font-size:15px;color:#2B3E50;font-weight:700">' + esc(c.life_title) + '</p>' +
+      '<p style="margin:0 0 6px;font-size:14px;color:#4A586A">' + esc(c.life_text) + '</p>' + btn('More on life at ' + (c.short || c.name), c.careers_url, true) + '</div>') : '';
+
+  const roles = '<h3 style="' + H + '">Open roles</h3>' + (c.roles_note ? '<p style="margin:0 0 8px;font-size:13px;color:#5B6B7E;' + F + '">' + esc(c.roles_note) + '</p>' : '') +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate">' + (c.roles || []).map(function (r) {
+      return '<tr><td style="' + card + 'background:#ffffff"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="' + F + '">' +
+        '<p style="margin:0;font-size:16px;font-weight:700;color:#2B3E50">' + esc(r.title) + '</p>' +
+        pill(r.type, '#EAF1FC', '#2A67D8') + pill(r.location, '#F3F6FA', '#4A586A') + pill(r.when, '#FFF4E0', '#9A5B00') + '</td>' +
+        '<td style="text-align:right;width:120px;vertical-align:middle">' + btn('View role', r.url || c.careers_url, true) + '</td></tr></table></td></tr><tr><td style="height:10px"></td></tr>';
+    }).join('') + '</table>';
+
+  const faq = (c.faq || []).length ? '<h3 style="' + H + '">Common questions</h3>' + c.faq.map(function (q) {
+    if (!o.details) return '<p style="margin:12px 0 4px;font-size:15px;font-weight:700;color:#2B3E50;' + F + '">' + esc(q.q) + '</p><p style="margin:0;font-size:14px;color:#4A586A;' + F + '">' + esc(q.a) + '</p>';
+    return '<details style="background:#ffffff;border:1px solid #DCE3EC;border-radius:12px;padding:14px 16px;margin:0 0 10px;' + F + '"><summary style="cursor:pointer;font-size:15px;font-weight:700;color:#2B3E50">' + esc(q.q) + '</summary>' +
+      '<p style="margin:10px 0 0;font-size:14px;color:#4A586A">' + esc(q.a) + '</p></details>';
+  }).join('') : '';
+
+  const ask = '<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:34px;border-collapse:separate"><tr><td style="background:#EAF1FC;border:1px solid #C9DAF5;border-radius:18px;padding:24px;' + F + '">' +
+    '<p style="margin:0;font-size:11px;font-weight:700;color:#2A67D8">COMPASS, YOUR FUTURESELF ADVISOR</p>' +
+    '<p style="margin:6px 0 10px;font-size:20px;font-weight:700;color:#2B3E50">Ask Compass about ' + esc(c.short || c.name) + '</p>' +
+    '<p style="margin:0 0 6px;font-size:14px;color:#4A586A">Open Compass in the corner of the page and try:</p>' +
+    (c.asks || []).map(function (q) { return '<span style="display:inline-block;margin:6px 6px 0 0;padding:8px 12px;border-radius:10px;background:#ffffff;border:1px solid #C9DAF5;color:#2B3E50;font-size:13px;font-weight:700">&ldquo;' + esc(q) + '&rdquo;</span>'; }).join('') +
+    '</td></tr></table>';
+
+  return hero + quick + stats + videos + fits + life + roles + faq + ask +
+    '<p style="margin:26px 0 0;font-size:12px;color:#7A8796;' + F + '">' + esc(c.footer) + '</p>';
+}
+const SHOWCASE_COMPANY_V2 = Object.assign({}, SHOWCASE_COMPANY, {
+  tags: ['Investment management', 'Nashville HQ', 'Internships', 'Entry level'],
+  stats: [{ label: 'Headquarters', value: 'Nashville, TN' }, { label: 'Major offices', value: 'Nashville + New York' },
+          { label: 'Industry', value: 'Investment management' }, { label: 'Early careers', value: 'Interns + analysts' }],
+  life_title: 'Collaborative, research-driven teams',
+  life_text: 'Interns and analysts work alongside experienced professionals in investment research, wealth management, operations and technology, with mentorship and structured training along the way.',
+  roles: [
+    { title: 'Summer Analyst Internship (example)', type: 'Internship', location: 'Nashville, TN', when: 'Example posting' },
+    { title: 'Investment Research Analyst (example)', type: 'Entry level', location: 'New York, NY', when: 'Example posting' },
+    { title: 'Technology Analyst (example)', type: 'Entry level', location: 'Nashville, TN', when: 'Example posting' }
+  ],
+  faq: [
+    { q: 'What do early-career hires work on?', a: 'Interns and analysts join teams across investment research, wealth management, operations and technology, with hands-on work, mentorship and structured training.' },
+    { q: 'Where are the roles?', a: 'AB is headquartered in Nashville and has a large New York presence. Each posting lists its own location.' },
+    { q: 'How do I hear about new roles?', a: 'Join this group to follow AB on FutureSelf. Vetted roles are added here as they open, and Compass can help you prepare.' }
+  ]
+});
 
 async function saveProbe(out) {
   try {
@@ -1494,8 +1635,8 @@ export default async function handler(req, res) {
     // Results are saved to Supabase (fsd_profile, user_hash __hivebrite_group_probe__).
     if (type === 'group_probe' && process.env.ADMIN_API_CLIENT_ID) {
       try {
-        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true, config: req.body.config === true, media: req.body.media === true };
-        if (ex.html || ex.create || ex.showcase || ex.clear || ex.config || ex.media) return res.status(200).json(await groupProbeExtra(ex));
+        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true, config: req.body.config === true, media: req.body.media === true, showcase2: req.body.showcase2 === true };
+        if (ex.html || ex.create || ex.showcase || ex.clear || ex.config || ex.media || ex.showcase2) return res.status(200).json(await groupProbeExtra(ex));
         return res.status(200).json(await groupProbe(req.body.write === true));
       }
       catch (e) { return res.status(200).json({ error: e.message }); }
