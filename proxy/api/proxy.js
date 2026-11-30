@@ -678,7 +678,7 @@ function companyPageHtml(c) {
   const H = 'margin:28px 0 10px;font-size:20px;color:#2B3E50;' + F;
   const card = 'background:#F3F6FA;border:1px solid #DCE3EC;border-radius:12px;padding:16px;vertical-align:top;' + F;
   const stats = (c.stats || []).map(function (s) {
-    return '<td style="' + card + 'width:33%"><p style="margin:0;font-size:12px;color:#5B6B7E;text-transform:uppercase;letter-spacing:.06em">' + esc(s.label) +
+    return '<td style="' + card + 'width:33%"><p style="margin:0;font-size:11px;color:#5B6B7E;font-weight:700">' + esc(String(s.label).toUpperCase()) +
       '</p><p style="margin:4px 0 0;font-size:17px;font-weight:700;color:#2B3E50">' + esc(s.value) + '</p></td>';
   }).join('<td style="width:12px"></td>');
   const fits = (c.paths || []).map(function (f) {
@@ -687,14 +687,16 @@ function companyPageHtml(c) {
       '<p style="margin:8px 0 0;font-size:12px;color:#2A67D8;font-weight:700">Good fit for: ' + esc((f.majors || []).join(', ')) + '</p></td></tr><tr><td style="height:10px"></td></tr>';
   }).join('');
   const roles = (c.roles || []).map(function (r) {
-    return '<tr><td style="padding:12px 0;border-bottom:1px solid #DCE3EC;' + F + '"><p style="margin:0;font-size:15px;font-weight:700;color:#2B3E50">' + esc(r.title) + '</p>' +
+    return '<tr><td style="padding:12px 0;' + F + '"><p style="margin:0;font-size:15px;font-weight:700;color:#2B3E50">' + esc(r.title) + '</p>' +
       '<p style="margin:2px 0 0;font-size:13px;color:#5B6B7E">' + esc(r.meta) + '</p></td>' +
-      '<td style="padding:12px 0;border-bottom:1px solid #DCE3EC;text-align:right;' + F + '"><a href="' + esc(r.url || c.careers_url) + '" target="_blank" style="color:#2A67D8;font-weight:700;font-size:14px;text-decoration:none">View role</a></td></tr>';
+      '<td style="padding:12px 0;text-align:right;' + F + '"><a href="' + esc(r.url || c.careers_url) + '" target="_blank" style="color:#2A67D8;font-weight:700;font-size:14px;text-decoration:none">View role</a></td></tr>' +
+      // Hivebrite drops one-sided borders, so the divider is a 1px colored row
+      '<tr><td colspan="2" style="height:1px;background:#DCE3EC;font-size:0">&nbsp;</td></tr>';
   }).join('');
   const asks = (c.asks || []).map(function (a) { return '<li style="margin:6px 0;font-size:14px;color:#2B3E50">&ldquo;' + esc(a) + '&rdquo;</li>'; }).join('');
   return '' +
     '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate"><tr><td style="background:#2B3E50;border-radius:16px;padding:28px;' + F + '">' +
-      '<p style="margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#B9C7D8">FutureSelf company profile</p>' +
+      '<p style="margin:0;font-size:11px;font-weight:700;color:#B9C7D8">FUTURESELF COMPANY PROFILE</p>' +
       '<h2 style="margin:6px 0 8px;font-size:30px;color:#ffffff;' + F + '">' + esc(c.name) + '</h2>' +
       '<p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#E3EAF3">' + esc(c.tagline) + '</p>' +
       '<a href="' + esc(c.careers_url) + '" target="_blank" style="display:inline-block;background:#ffffff;color:#2B3E50;padding:10px 16px;border-radius:10px;font-weight:700;font-size:14px;text-decoration:none">Explore open roles</a>' +
