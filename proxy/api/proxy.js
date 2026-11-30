@@ -617,7 +617,7 @@ async function groupProbeExtra(opts) {
     const rows = r.ok ? await r.json() : [];
     if (rows[0] && Date.now() - new Date(rows[0].updated_at).getTime() < 120000) return { error: 'ran under 2 minutes ago, try again shortly' };
   } catch (e) {}
-  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear, config: !!opts.config, media: !!opts.media, showcase2: !!opts.showcase2 } };
+  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear, config: !!opts.config, media: !!opts.media, showcase2: !!opts.showcase2, inspect: !!opts.inspect } };
   const tok = await partnerToken();
   if (!tok.token) { out.error = 'token: ' + tok.error; return saveProbe(out); }
   const T = tok.token, path = '/admin/v3.1/topics/' + TEST_GROUP_ID;
@@ -745,13 +745,44 @@ async function groupProbeExtra(opts) {
       const w = await partnerCall(T, path, { method: 'PUT', body: { group: { description: html } } });
       const back = await partnerCall(T, path);
       const stored = back.ok ? String((back.body.group || back.body).description || '') : '';
-      const landed = w.ok && stored.indexOf('Common questions') > -1;
+      // landed only if the pieces this version relies on actually survived
+      const landed = w.ok && stored.indexOf('Common questions') > -1 && (!v.details || /<details/i.test(stored)) &&
+        (!v.iframes || !assets.vids.length || /<iframe/i.test(stored));
       out.showcase2.tries.push({ version: v.label, status: w.status, landed: landed, kept: { iframe: /<iframe/i.test(stored), img: /<img/i.test(stored), details: /<details/i.test(stored) }, error: w.ok ? undefined : w.body });
       if (landed) { out.showcase2.live = v.label; break; }
     }
     // live feed tab on, like the real company pages
     const cf = await partnerCall(T, path, { method: 'PUT', body: { group: { config: { live_feed_tab_enabled: true, home_tab_enabled: true } } } });
     out.showcase2.live_feed_tab = cf.status;
+  }
+
+  // inspect (read only): where does a real company page keep its photos and videos?
+  if (opts.inspect) {
+    const src = await partnerCall(T, '/admin/v3.1/topics/' + SOURCE_GROUP_FOR_SHOWCASE);
+    const sg = src.ok ? (src.body.group || src.body) : {};
+    const d = String(sg.description || '');
+    const count = function (h, t) { return (String(h).match(new RegExp('<' + t + '[\\s>]', 'gi')) || []).length; };
+    out.inspect = {
+      source_status: src.status, source_keys: Object.keys(sg),
+      source_description: { chars: d.length, img: count(d, 'img'), iframe: count(d, 'iframe'), a: count(d, 'a'), start: d.slice(0, 1500) },
+      source_other_fields: Object.keys(sg).filter(function (k) { return ['description', 'config', 'partners', 'experts', 'categories'].indexOf(k) === -1; })
+        .reduce(function (acc, k) { const v = sg[k]; acc[k] = typeof v === 'string' ? v.slice(0, 200) : v; return acc; }, {}),
+      source_config: sg.config,
+      test_group_kept: { details: count(g.description, 'details'), summary: count(g.description, 'summary'), img: count(g.description, 'img'), iframe: count(g.description, 'iframe') }
+    };
+    // where does the Home tab's content (videos, Welcome, Internships blocks) live? read-only guesses
+    const G = SOURCE_GROUP_FOR_SHOWCASE, home = [];
+    for (const p of ['/admin/v3.1/topics/' + G + '/page_customizables', '/admin/v3.1/topics/' + G + '/pages', '/admin/v3.1/topics/' + G + '/home',
+                     '/admin/v3.1/topics/' + G + '/homepage', '/admin/v3.1/topics/' + G + '/page_builder', '/admin/v3.1/topics/' + G + '/tabs',
+                     '/admin/v3.1/page_customizables?topic_id=' + G, '/admin/v3.1/customizable_pages?per_page=1', '/admin/v3.1/pages?per_page=1',
+                     '/admin/v3.1/topics/' + G + '?include=home', '/admin/v3/topics/' + G, '/admin/v1/topics/' + G]) {
+      const r = await partnerCall(T, p);
+      const b = r.body && typeof r.body === 'object' ? r.body : {};
+      const inner = b.group || b.topic || b;
+      home.push({ path: p, status: r.status, keys: r.ok ? Object.keys(inner).slice(0, 40) : undefined,
+        hint: r.ok ? JSON.stringify(inner).slice(0, 400) : undefined });
+    }
+    out.inspect.home_content_search = home;
   }
 
   if (opts.create) {
@@ -1635,8 +1666,8 @@ export default async function handler(req, res) {
     // Results are saved to Supabase (fsd_profile, user_hash __hivebrite_group_probe__).
     if (type === 'group_probe' && process.env.ADMIN_API_CLIENT_ID) {
       try {
-        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true, config: req.body.config === true, media: req.body.media === true, showcase2: req.body.showcase2 === true };
-        if (ex.html || ex.create || ex.showcase || ex.clear || ex.config || ex.media || ex.showcase2) return res.status(200).json(await groupProbeExtra(ex));
+        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true, config: req.body.config === true, media: req.body.media === true, showcase2: req.body.showcase2 === true, inspect: req.body.inspect === true };
+        if (ex.html || ex.create || ex.showcase || ex.clear || ex.config || ex.media || ex.showcase2 || ex.inspect) return res.status(200).json(await groupProbeExtra(ex));
         return res.status(200).json(await groupProbe(req.body.write === true));
       }
       catch (e) { return res.status(200).json({ error: e.message }); }
