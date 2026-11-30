@@ -673,27 +673,44 @@ async function groupProbeExtra(opts) {
     const asData = async function (name) {
       try { const r = await fetch(SAMPLE + name); const b = Buffer.from(await r.arrayBuffer()); return 'data:image/png;base64,' + b.toString('base64'); } catch (e) { return null; }
     };
+    // first run: links were accepted but ignored, inline data was "invalid", so this
+    // round sends the image as a real file upload (multipart), the way a browser does
     const tryImage = async function (field, file) {
-      const url = SAMPLE + file, data = await asData(file);
+      let buf = null;
+      try { const r = await fetch(SAMPLE + file); if (r.ok) buf = Buffer.from(await r.arrayBuffer()); } catch (e) {}
+      if (!buf) return { works: null, error: 'could not fetch ' + SAMPLE + file };
       const before = JSON.stringify(g[field] == null ? null : g[field]);
-      const shapes = [
-        { ['remote_' + field + '_url']: url }, { [field + '_url']: url }, { [field]: url }, { [field]: { url: url } },
-        data ? { [field]: data } : null, data ? { [field]: { data: data, filename: file } } : null
-      ].filter(Boolean);
       const tries = [];
-      for (const body of shapes) {
-        const w = await partnerCall(T, path, { method: 'PUT', body: { group: body } });
+      const attempts = [
+        { label: 'multipart PUT group[' + field + ']', method: 'PUT', kind: 'multipart', key: 'group[' + field + ']' },
+        { label: 'multipart POST group[' + field + ']', method: 'POST', kind: 'multipart', key: 'group[' + field + ']' },
+        { label: 'json base64 without prefix', method: 'PUT', kind: 'json', value: buf.toString('base64') }
+      ];
+      for (const a of attempts) {
+        let status, okRes, errBody;
+        try {
+          if (a.kind === 'multipart') {
+            const fd = new FormData();
+            fd.append(a.key, new Blob([buf], { type: 'image/png' }), file);
+            const r = await fetch(PARTNER_API + path, { method: a.method, headers: { Authorization: 'Bearer ' + T, accept: 'application/json' }, body: fd });
+            status = r.status; okRes = r.ok; if (!r.ok) { const t = await r.text(); try { errBody = JSON.parse(t); } catch (e) { errBody = t.slice(0, 300); } }
+          } else {
+            const w = await partnerCall(T, path, { method: a.method, body: { group: { [field]: a.value } } });
+            status = w.status; okRes = w.ok; errBody = w.ok ? undefined : w.body;
+          }
+        } catch (e) { status = 0; errBody = e.message; }
         const back = await partnerCall(T, path);
         const now = back.ok ? (back.body.group || back.body)[field] : null;
         const changed = now != null && JSON.stringify(now) !== before;
-        tries.push({ sent: Object.keys(body)[0] + (typeof Object.values(body)[0] === 'object' ? ' (object)' : String(Object.values(body)[0]).indexOf('data:') === 0 ? ' (base64)' : ' (url)'),
-          status: w.status, changed: changed, error: w.ok ? undefined : w.body });
-        if (changed) return { works: tries[tries.length - 1].sent, now: now, tries: tries };
+        tries.push({ sent: a.label, status: status, changed: changed, error: okRes ? undefined : errBody });
+        if (changed) return { works: a.label, now: now, tries: tries };
       }
-      return { works: null, tries: tries };
+      return { works: null, field_now: g[field] == null ? null : g[field], tries: tries };
     };
     out.media = { cover: await tryImage('cover_picture', 'cover-sample.png'), logo: await tryImage('logo', 'logo-sample.png') };
     const pBefore = Array.isArray(g.partners) ? g.partners.length : 0;
+    if (pBefore > 0) { out.media.partner = { works: 'partners (already added on an earlier run)', count: pBefore }; }
+    else {
     const partner = { name: 'FutureSelf Compass (sample partner)', url: 'https://futureselfdiscover.com', description: 'Sample partner added by the Compass API test.' };
     const ptries = [];
     for (const body of [{ partners: [partner] }, { partners_attributes: [partner] }]) {
@@ -704,6 +721,7 @@ async function groupProbeExtra(opts) {
       if (list.length > pBefore) { out.media.partner = { works: Object.keys(body)[0], item_keys: Object.keys(list[0] || {}), tries: ptries }; break; }
     }
     if (!out.media.partner) out.media.partner = { works: null, tries: ptries };
+    }
     out.media.experts_shape = g.experts;   // contacts are linked members; shape shown for later
   }
 
