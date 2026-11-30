@@ -598,9 +598,8 @@ const PROBE_HTML = '<div class="cmp-probe" style="background:#2B3E50;color:#ffff
   '<h2 style="margin:0">Heading</h2><h3>Subheading</h3><p><strong>Bold</strong> <em>italic</em> <a href="https://futureselfdiscover.com" target="_blank">link</a></p>' +
   '<ul><li>item</li></ul><table><tr><td>cell</td></tr></table>' +
   '<img src="https://ai-advisor-futureself.vercel.app/favicon.ico" alt="probe" width="16">' +
-  '<iframe src="https://ai-advisor-futureself.vercel.app/" width="10" height="10"></iframe>' +
-  '<button type="button">button</button><span data-probe="1">data attribute</span>' +
-  '<style>.cmp-probe{outline:1px solid red}</style><script>window.__cmpProbe=1</script></div>';
+  '<button type="button">button</button><span data-probe="1">data attribute</span></div>';
+// (the first run also sent <iframe>, <style> and <script>; Hivebrite refused the whole update with a 403)
 function htmlReport(stored) {
   const h = String(stored || '');
   const has = function (re) { return re.test(h); };
@@ -618,7 +617,7 @@ async function groupProbeExtra(opts) {
     const rows = r.ok ? await r.json() : [];
     if (rows[0] && Date.now() - new Date(rows[0].updated_at).getTime() < 120000) return { error: 'ran under 2 minutes ago, try again shortly' };
   } catch (e) {}
-  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create } };
+  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear } };
   const tok = await partnerToken();
   if (!tok.token) { out.error = 'token: ' + tok.error; return saveProbe(out); }
   const T = tok.token, path = '/admin/v3.1/topics/' + TEST_GROUP_ID;
@@ -636,6 +635,18 @@ async function groupProbeExtra(opts) {
     const rs = await partnerCall(T, path, { method: 'PUT', body: { group: { description: original } } });
     const chk = await partnerCall(T, path);
     out.html.restored = rs.ok && chk.ok && String((chk.body.group || chk.body).description || '') === String(original);
+  }
+
+  // showcase: put the template on Test group 1 and leave it there to look at
+  // clear: put Test group 1's description back to empty
+  if (opts.showcase || opts.clear) {
+    const html = opts.showcase ? companyPageHtml(SHOWCASE_COMPANY) : '';
+    const w = await partnerCall(T, path, { method: 'PUT', body: { group: { description: html } } });
+    const back = await partnerCall(T, path);
+    const stored = back.ok ? (back.body.group || back.body).description : '';
+    out[opts.showcase ? 'showcase' : 'clear'] = Object.assign({ status: w.status, error: w.ok ? undefined : w.body, sent_chars: html.length },
+      opts.showcase ? htmlReport(stored) : { now_empty: !String(stored || '').trim() });
+    if (opts.showcase) out.showcase.stored_html = String(stored || '').slice(0, 12000);
   }
 
   if (opts.create) {
@@ -657,6 +668,68 @@ async function groupProbeExtra(opts) {
   }
   return saveProbe(out);
 }
+// ---- company page template (first version) ----
+// Builds a group description from one company's data. Inline styles and tables
+// only, since Hivebrite's editor drops <style>, <script> and embeds. If it also
+// drops inline styles, the structure (headings, table, lists, links) still reads well.
+function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function companyPageHtml(c) {
+  const F = "font-family:Raleway,'Segoe UI',Arial,sans-serif;";
+  const H = 'margin:28px 0 10px;font-size:20px;color:#2B3E50;' + F;
+  const card = 'background:#F3F6FA;border:1px solid #DCE3EC;border-radius:12px;padding:16px;vertical-align:top;' + F;
+  const stats = (c.stats || []).map(function (s) {
+    return '<td style="' + card + 'width:33%"><p style="margin:0;font-size:12px;color:#5B6B7E;text-transform:uppercase;letter-spacing:.06em">' + esc(s.label) +
+      '</p><p style="margin:4px 0 0;font-size:17px;font-weight:700;color:#2B3E50">' + esc(s.value) + '</p></td>';
+  }).join('<td style="width:12px"></td>');
+  const fits = (c.paths || []).map(function (f) {
+    return '<tr><td style="' + card + '"><p style="margin:0 0 4px;font-size:16px;font-weight:700;color:#2B3E50">' + esc(f.title) + '</p>' +
+      '<p style="margin:0;font-size:14px;color:#4A586A">' + esc(f.text) + '</p>' +
+      '<p style="margin:8px 0 0;font-size:12px;color:#2A67D8;font-weight:700">Good fit for: ' + esc((f.majors || []).join(', ')) + '</p></td></tr><tr><td style="height:10px"></td></tr>';
+  }).join('');
+  const roles = (c.roles || []).map(function (r) {
+    return '<tr><td style="padding:12px 0;border-bottom:1px solid #DCE3EC;' + F + '"><p style="margin:0;font-size:15px;font-weight:700;color:#2B3E50">' + esc(r.title) + '</p>' +
+      '<p style="margin:2px 0 0;font-size:13px;color:#5B6B7E">' + esc(r.meta) + '</p></td>' +
+      '<td style="padding:12px 0;border-bottom:1px solid #DCE3EC;text-align:right;' + F + '"><a href="' + esc(r.url || c.careers_url) + '" target="_blank" style="color:#2A67D8;font-weight:700;font-size:14px;text-decoration:none">View role</a></td></tr>';
+  }).join('');
+  const asks = (c.asks || []).map(function (a) { return '<li style="margin:6px 0;font-size:14px;color:#2B3E50">&ldquo;' + esc(a) + '&rdquo;</li>'; }).join('');
+  return '' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate"><tr><td style="background:#2B3E50;border-radius:16px;padding:28px;' + F + '">' +
+      '<p style="margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#B9C7D8">FutureSelf company profile</p>' +
+      '<h2 style="margin:6px 0 8px;font-size:30px;color:#ffffff;' + F + '">' + esc(c.name) + '</h2>' +
+      '<p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#E3EAF3">' + esc(c.tagline) + '</p>' +
+      '<a href="' + esc(c.careers_url) + '" target="_blank" style="display:inline-block;background:#ffffff;color:#2B3E50;padding:10px 16px;border-radius:10px;font-weight:700;font-size:14px;text-decoration:none">Explore open roles</a>' +
+    '</td></tr></table>' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border-collapse:separate"><tr>' + stats + '</tr></table>' +
+    '<h3 style="' + H + '">Where you could fit</h3>' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate">' + fits + '</table>' +
+    '<h3 style="' + H + '">Open roles</h3>' +
+    (c.roles_note ? '<p style="margin:0 0 6px;font-size:13px;color:#5B6B7E;' + F + '">' + esc(c.roles_note) + '</p>' : '') +
+    '<table width="100%" cellpadding="0" cellspacing="0">' + roles + '</table>' +
+    '<h3 style="' + H + '">Ask Compass about ' + esc(c.short || c.name) + '</h3>' +
+    '<p style="margin:0;font-size:14px;color:#4A586A;' + F + '">Open Compass in the bottom corner and try:</p><ul style="margin:6px 0 0;padding-left:20px;' + F + '">' + asks + '</ul>' +
+    '<p style="margin:26px 0 0;font-size:12px;color:#7A8796;' + F + '">' + esc(c.footer) + '</p>';
+}
+// sample data for the Test group 1 preview (roles are clearly marked examples)
+const SHOWCASE_COMPANY = {
+  name: 'AllianceBernstein', short: 'AB',
+  tagline: 'A global investment management firm headquartered in Nashville, managing assets for institutions, high-net-worth individuals and retail investors worldwide.',
+  careers_url: 'https://www.alliancebernstein.com/corporate/en/careers.html',
+  stats: [{ label: 'Headquarters', value: 'Nashville, TN' }, { label: 'Industry', value: 'Investment management' }, { label: 'Early careers', value: 'Internships + analyst roles' }],
+  paths: [
+    { title: 'Investment research', text: 'Analyze companies, markets and portfolios alongside research teams.', majors: ['Finance', 'Economics', 'Math'] },
+    { title: 'Wealth management', text: 'Help private clients plan and grow their wealth.', majors: ['Business', 'Finance', 'Communications'] },
+    { title: 'Operations and technology', text: 'Build and run the systems behind client portfolios.', majors: ['Computer Science', 'Data Science', 'Engineering'] }
+  ],
+  roles_note: 'Examples only. Live, vetted postings will appear here once the job feed is connected.',
+  roles: [
+    { title: 'Summer Analyst Internship (example)', meta: 'Nashville, TN  |  Internship' },
+    { title: 'Investment Research Analyst (example)', meta: 'New York, NY  |  Entry level' },
+    { title: 'Technology Analyst (example)', meta: 'Nashville, TN  |  Entry level' }
+  ],
+  asks: ['What roles at AB fit my major?', 'How should I prepare for an AB interview?', 'What should I know before talking to an AB recruiter?'],
+  footer: 'Profile built by FutureSelf from public careers information. Always confirm details on the company\'s careers site before applying.'
+};
+
 async function saveProbe(out) {
   try {
     await fetch(process.env.SUPABASE_URL + '/rest/v1/fsd_profile?on_conflict=user_hash', {
@@ -1339,7 +1412,8 @@ export default async function handler(req, res) {
     // Results are saved to Supabase (fsd_profile, user_hash __hivebrite_group_probe__).
     if (type === 'group_probe' && process.env.ADMIN_API_CLIENT_ID) {
       try {
-        if (req.body.html === true || req.body.create === true) return res.status(200).json(await groupProbeExtra({ html: req.body.html === true, create: req.body.create === true }));
+        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true };
+        if (ex.html || ex.create || ex.showcase || ex.clear) return res.status(200).json(await groupProbeExtra(ex));
         return res.status(200).json(await groupProbe(req.body.write === true));
       }
       catch (e) { return res.status(200).json({ error: e.message }); }
