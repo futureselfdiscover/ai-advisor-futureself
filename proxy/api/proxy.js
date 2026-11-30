@@ -617,7 +617,7 @@ async function groupProbeExtra(opts) {
     const rows = r.ok ? await r.json() : [];
     if (rows[0] && Date.now() - new Date(rows[0].updated_at).getTime() < 120000) return { error: 'ran under 2 minutes ago, try again shortly' };
   } catch (e) {}
-  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear } };
+  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear, config: !!opts.config } };
   const tok = await partnerToken();
   if (!tok.token) { out.error = 'token: ' + tok.error; return saveProbe(out); }
   const T = tok.token, path = '/admin/v3.1/topics/' + TEST_GROUP_ID;
@@ -649,6 +649,22 @@ async function groupProbeExtra(opts) {
     if (opts.showcase) out.showcase.stored_html = String(stored || '').slice(0, 12000);
   }
 
+  // config: can the API change a group's tab settings? flips the Events tab on
+  // Test group 1, reads it back, then sets it back to what it was
+  if (opts.config && g.config) {
+    const was = !!g.config.events_tab_enabled;
+    const w = await partnerCall(T, path, { method: 'PUT', body: { group: { config: { events_tab_enabled: !was } } } });
+    const back = await partnerCall(T, path);
+    const c2 = back.ok ? ((back.body.group || back.body).config || {}) : {};
+    out.config_test = { status: w.status, error: w.ok ? undefined : w.body, events_before: was, events_after: c2.events_tab_enabled,
+      works: c2.events_tab_enabled === !was, other_settings_kept: c2.home_tab_enabled === g.config.home_tab_enabled && c2.landing_page === g.config.landing_page };
+    if (out.config_test.works) {
+      await partnerCall(T, path, { method: 'PUT', body: { group: { config: { events_tab_enabled: was } } } });
+      const chk = await partnerCall(T, path);
+      out.config_test.restored = chk.ok && !!((chk.body.group || chk.body).config || {}).events_tab_enabled === was;
+    }
+  }
+
   if (opts.create) {
     const body = { group: { name: 'Compass API test (delete me)', description: '<p>Temporary test group, created and deleted by the Compass API test.</p>', public: false, secret: true, published: false } };
     out.create = { tries: [] };
@@ -675,7 +691,7 @@ async function groupProbeExtra(opts) {
 function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function companyPageHtml(c) {
   const F = "font-family:Raleway,'Segoe UI',Arial,sans-serif;";
-  const H = 'margin:28px 0 10px;font-size:20px;color:#2B3E50;' + F;
+  const H = 'margin:28px 0 10px;font-size:20px;font-weight:700;color:#2B3E50;' + F;
   const card = 'background:#F3F6FA;border:1px solid #DCE3EC;border-radius:12px;padding:16px;vertical-align:top;' + F;
   const stats = (c.stats || []).map(function (s) {
     return '<td style="' + card + 'width:33%"><p style="margin:0;font-size:11px;color:#5B6B7E;font-weight:700">' + esc(String(s.label).toUpperCase()) +
@@ -687,17 +703,17 @@ function companyPageHtml(c) {
       '<p style="margin:8px 0 0;font-size:12px;color:#2A67D8;font-weight:700">Good fit for: ' + esc((f.majors || []).join(', ')) + '</p></td></tr><tr><td style="height:10px"></td></tr>';
   }).join('');
   const roles = (c.roles || []).map(function (r) {
-    return '<tr><td style="padding:12px 0;' + F + '"><p style="margin:0;font-size:15px;font-weight:700;color:#2B3E50">' + esc(r.title) + '</p>' +
+    return '<tr><td style="' + card + 'background:#ffffff"><table width="100%" cellpadding="0" cellspacing="0"><tr>' +
+      '<td style="' + F + '"><p style="margin:0;font-size:15px;font-weight:700;color:#2B3E50">' + esc(r.title) + '</p>' +
       '<p style="margin:2px 0 0;font-size:13px;color:#5B6B7E">' + esc(r.meta) + '</p></td>' +
-      '<td style="padding:12px 0;text-align:right;' + F + '"><a href="' + esc(r.url || c.careers_url) + '" target="_blank" style="color:#2A67D8;font-weight:700;font-size:14px;text-decoration:none">View role</a></td></tr>' +
-      // Hivebrite drops one-sided borders, so the divider is a 1px colored row
-      '<tr><td colspan="2" style="height:1px;background:#DCE3EC;font-size:0">&nbsp;</td></tr>';
+      '<td style="text-align:right;width:110px;' + F + '"><a href="' + esc(r.url || c.careers_url) + '" target="_blank" style="display:inline-block;background:#2B3E50;color:#ffffff;padding:8px 12px;border-radius:8px;font-weight:700;font-size:13px;text-decoration:none">View role</a></td>' +
+      '</tr></table></td></tr><tr><td style="height:8px"></td></tr>';
   }).join('');
   const asks = (c.asks || []).map(function (a) { return '<li style="margin:6px 0;font-size:14px;color:#2B3E50">&ldquo;' + esc(a) + '&rdquo;</li>'; }).join('');
   return '' +
     '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate"><tr><td style="background:#2B3E50;border-radius:16px;padding:28px;' + F + '">' +
       '<p style="margin:0;font-size:11px;font-weight:700;color:#B9C7D8">FUTURESELF COMPANY PROFILE</p>' +
-      '<h2 style="margin:6px 0 8px;font-size:30px;color:#ffffff;' + F + '">' + esc(c.name) + '</h2>' +
+      '<h2 style="margin:6px 0 8px;font-size:30px;font-weight:700;color:#ffffff;' + F + '">' + esc(c.name) + '</h2>' +
       '<p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#E3EAF3">' + esc(c.tagline) + '</p>' +
       '<a href="' + esc(c.careers_url) + '" target="_blank" style="display:inline-block;background:#ffffff;color:#2B3E50;padding:10px 16px;border-radius:10px;font-weight:700;font-size:14px;text-decoration:none">Explore open roles</a>' +
     '</td></tr></table>' +
@@ -706,7 +722,7 @@ function companyPageHtml(c) {
     '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate">' + fits + '</table>' +
     '<h3 style="' + H + '">Open roles</h3>' +
     (c.roles_note ? '<p style="margin:0 0 6px;font-size:13px;color:#5B6B7E;' + F + '">' + esc(c.roles_note) + '</p>' : '') +
-    '<table width="100%" cellpadding="0" cellspacing="0">' + roles + '</table>' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate">' + roles + '</table>' +
     '<h3 style="' + H + '">Ask Compass about ' + esc(c.short || c.name) + '</h3>' +
     '<p style="margin:0;font-size:14px;color:#4A586A;' + F + '">Open Compass in the bottom corner and try:</p><ul style="margin:6px 0 0;padding-left:20px;' + F + '">' + asks + '</ul>' +
     '<p style="margin:26px 0 0;font-size:12px;color:#7A8796;' + F + '">' + esc(c.footer) + '</p>';
@@ -1414,8 +1430,8 @@ export default async function handler(req, res) {
     // Results are saved to Supabase (fsd_profile, user_hash __hivebrite_group_probe__).
     if (type === 'group_probe' && process.env.ADMIN_API_CLIENT_ID) {
       try {
-        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true };
-        if (ex.html || ex.create || ex.showcase || ex.clear) return res.status(200).json(await groupProbeExtra(ex));
+        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true, config: req.body.config === true };
+        if (ex.html || ex.create || ex.showcase || ex.clear || ex.config) return res.status(200).json(await groupProbeExtra(ex));
         return res.status(200).json(await groupProbe(req.body.write === true));
       }
       catch (e) { return res.status(200).json({ error: e.message }); }
