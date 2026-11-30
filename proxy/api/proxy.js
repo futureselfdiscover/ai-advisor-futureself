@@ -617,7 +617,7 @@ async function groupProbeExtra(opts) {
     const rows = r.ok ? await r.json() : [];
     if (rows[0] && Date.now() - new Date(rows[0].updated_at).getTime() < 120000) return { error: 'ran under 2 minutes ago, try again shortly' };
   } catch (e) {}
-  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear, config: !!opts.config } };
+  const out = { at: new Date().toISOString(), group: TEST_GROUP_ID, tests: { html: !!opts.html, create: !!opts.create, showcase: !!opts.showcase, clear: !!opts.clear, config: !!opts.config, media: !!opts.media } };
   const tok = await partnerToken();
   if (!tok.token) { out.error = 'token: ' + tok.error; return saveProbe(out); }
   const T = tok.token, path = '/admin/v3.1/topics/' + TEST_GROUP_ID;
@@ -663,6 +663,48 @@ async function groupProbeExtra(opts) {
       const chk = await partnerCall(T, path);
       out.config_test.restored = chk.ok && !!((chk.body.group || chk.body).config || {}).events_tab_enabled === was;
     }
+  }
+
+  // media: sample cover picture, logo and partner on Test group 1 (left in place).
+  // Hivebrite's docs don't show the image format, so it tries the usual shapes and
+  // keeps the first one where the field actually changes on read-back.
+  if (opts.media) {
+    const SAMPLE = 'https://ai-advisor-futureself.vercel.app/samples/';
+    const asData = async function (name) {
+      try { const r = await fetch(SAMPLE + name); const b = Buffer.from(await r.arrayBuffer()); return 'data:image/png;base64,' + b.toString('base64'); } catch (e) { return null; }
+    };
+    const tryImage = async function (field, file) {
+      const url = SAMPLE + file, data = await asData(file);
+      const before = JSON.stringify(g[field] == null ? null : g[field]);
+      const shapes = [
+        { ['remote_' + field + '_url']: url }, { [field + '_url']: url }, { [field]: url }, { [field]: { url: url } },
+        data ? { [field]: data } : null, data ? { [field]: { data: data, filename: file } } : null
+      ].filter(Boolean);
+      const tries = [];
+      for (const body of shapes) {
+        const w = await partnerCall(T, path, { method: 'PUT', body: { group: body } });
+        const back = await partnerCall(T, path);
+        const now = back.ok ? (back.body.group || back.body)[field] : null;
+        const changed = now != null && JSON.stringify(now) !== before;
+        tries.push({ sent: Object.keys(body)[0] + (typeof Object.values(body)[0] === 'object' ? ' (object)' : String(Object.values(body)[0]).indexOf('data:') === 0 ? ' (base64)' : ' (url)'),
+          status: w.status, changed: changed, error: w.ok ? undefined : w.body });
+        if (changed) return { works: tries[tries.length - 1].sent, now: now, tries: tries };
+      }
+      return { works: null, tries: tries };
+    };
+    out.media = { cover: await tryImage('cover_picture', 'cover-sample.png'), logo: await tryImage('logo', 'logo-sample.png') };
+    const pBefore = Array.isArray(g.partners) ? g.partners.length : 0;
+    const partner = { name: 'FutureSelf Compass (sample partner)', url: 'https://futureselfdiscover.com', description: 'Sample partner added by the Compass API test.' };
+    const ptries = [];
+    for (const body of [{ partners: [partner] }, { partners_attributes: [partner] }]) {
+      const w = await partnerCall(T, path, { method: 'PUT', body: { group: body } });
+      const back = await partnerCall(T, path);
+      const list = back.ok ? ((back.body.group || back.body).partners || []) : [];
+      ptries.push({ sent: Object.keys(body)[0], status: w.status, count_after: list.length, error: w.ok ? undefined : w.body });
+      if (list.length > pBefore) { out.media.partner = { works: Object.keys(body)[0], item_keys: Object.keys(list[0] || {}), tries: ptries }; break; }
+    }
+    if (!out.media.partner) out.media.partner = { works: null, tries: ptries };
+    out.media.experts_shape = g.experts;   // contacts are linked members; shape shown for later
   }
 
   if (opts.create) {
@@ -1430,8 +1472,8 @@ export default async function handler(req, res) {
     // Results are saved to Supabase (fsd_profile, user_hash __hivebrite_group_probe__).
     if (type === 'group_probe' && process.env.ADMIN_API_CLIENT_ID) {
       try {
-        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true, config: req.body.config === true };
-        if (ex.html || ex.create || ex.showcase || ex.clear || ex.config) return res.status(200).json(await groupProbeExtra(ex));
+        const ex = { html: req.body.html === true, create: req.body.create === true, showcase: req.body.showcase === true, clear: req.body.clear === true, config: req.body.config === true, media: req.body.media === true };
+        if (ex.html || ex.create || ex.showcase || ex.clear || ex.config || ex.media) return res.status(200).json(await groupProbeExtra(ex));
         return res.status(200).json(await groupProbe(req.body.write === true));
       }
       catch (e) { return res.status(200).json({ error: e.message }); }
