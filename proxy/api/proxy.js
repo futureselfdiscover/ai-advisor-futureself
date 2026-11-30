@@ -681,10 +681,14 @@ async function groupProbeExtra(opts) {
       if (!buf) return { works: null, error: 'could not fetch ' + SAMPLE + file };
       const before = JSON.stringify(g[field] == null ? null : g[field]);
       const tries = [];
+      // (the first run's link tries were not a real test: the sample files were not deployed yet)
       const attempts = [
+        { label: 'json remote_' + field + '_url', method: 'PUT', kind: 'json', key: 'remote_' + field + '_url', value: SAMPLE + file },
+        { label: 'json ' + field + '_url', method: 'PUT', kind: 'json', key: field + '_url', value: SAMPLE + file },
         { label: 'multipart PUT group[' + field + ']', method: 'PUT', kind: 'multipart', key: 'group[' + field + ']' },
         { label: 'multipart POST group[' + field + ']', method: 'POST', kind: 'multipart', key: 'group[' + field + ']' },
-        { label: 'json base64 without prefix', method: 'PUT', kind: 'json', value: buf.toString('base64') }
+        { label: 'json base64 without prefix', method: 'PUT', kind: 'json', key: field, value: buf.toString('base64') },
+        { label: 'json base64 data URI', method: 'PUT', kind: 'json', key: field, value: 'data:image/png;base64,' + buf.toString('base64') }
       ];
       for (const a of attempts) {
         let status, okRes, errBody;
@@ -695,7 +699,7 @@ async function groupProbeExtra(opts) {
             const r = await fetch(PARTNER_API + path, { method: a.method, headers: { Authorization: 'Bearer ' + T, accept: 'application/json' }, body: fd });
             status = r.status; okRes = r.ok; if (!r.ok) { const t = await r.text(); try { errBody = JSON.parse(t); } catch (e) { errBody = t.slice(0, 300); } }
           } else {
-            const w = await partnerCall(T, path, { method: a.method, body: { group: { [field]: a.value } } });
+            const w = await partnerCall(T, path, { method: a.method, body: { group: { [a.key]: a.value } } });
             status = w.status; okRes = w.ok; errBody = w.ok ? undefined : w.body;
           }
         } catch (e) { status = 0; errBody = e.message; }
