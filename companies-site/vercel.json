@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/", "destination": "/api/page" },
+    { "source": "/companies/:slug", "destination": "/api/page?slug=:slug" },
+    { "source": "/index.json", "destination": "/api/page?view=index" },
+    { "source": "/sitemap.xml", "destination": "/api/page?view=sitemap" }
+  ]
+}

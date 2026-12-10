@@ -1,0 +1,10 @@
+{
+  "name": "futureself-company-pages",
+  "private": true,
+  "description": "FutureSelf company pages: a directory and one page per company, generated from data.",
+  "scripts": {
+    "build-data": "node scripts/build-data.mjs",
+    "dev": "node scripts/dev-server.js"
+  },
+  "engines": { "node": ">=18" }
+}
