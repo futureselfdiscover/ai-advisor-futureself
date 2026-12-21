@@ -277,7 +277,7 @@ function advisorContextBlock(advisor) {
     '- Base your reply on it. Use its course codes, club names, salaries, programs, and resources exactly as written.',
     '- Do not add courses, clubs, numbers, people, or programs that are not in this data or in the student profile above.',
     advisor.display_html
-      ? '- The full requirements list is attached automatically right after your reply. Write exactly ONE short sentence (under 20 words) introducing it. Do not list courses or requirements, do not ask a question, and add nothing else before the JSON lines. This overrides the usual one-question rule for this reply.'
+      ? '- A list from the advisor data (requirements, companies, or careers links) is shown to the student automatically ABOVE your words. Do not repeat, list, or summarize it. Write ONE short, specific follow-up question (under 25 words) that helps the student think about it or pick a next step, using what you know about them. Then the JSON lines.'
       : '- When the data lists degree requirements, keep every requirement group and every course in it. Do not shorten, summarize, or drop any of them.',
     '- Rewrite it in your own voice and keep all your usual format rules, including the suggestions and memory JSON lines.',
     '- If the data says the question is outside what you help with, politely redirect instead of answering it.',
@@ -288,12 +288,14 @@ function advisorContextBlock(advisor) {
 // puts the advisor backend's complete requirements list (HTML) under the model's
 // short reply, keeping the suggestions/memory JSON lines at the end for the widget
 function attachRequirements(content, listHtml) {
-  // the list replaces the model text: requirements replies are just the clean list,
-  // plus the model's suggestions/memory JSON so the widget buttons and memory still work
+  // the advisor's list is the answer; under it goes the model's ONE short follow-up question,
+  // and its suggestions/memory JSON stays at the end for the widget
   const s = String(content);
   const at = s.search(/\{\s*"(suggestions|memory)"/);
+  const text = (at === -1 ? s : s.slice(0, at)).trim().split('\n').map(function(l) { return l.trim(); })
+    .filter(Boolean).slice(-2).join(' ');
   const tail = at === -1 ? '' : s.slice(at).trim();
-  return listHtml + (tail ? '\n' + tail : '');
+  return listHtml + (text ? '<br><br>' + text : '') + (tail ? '\n' + tail : '');
 }
 
 // ---- reply clean-up ----
